@@ -1,0 +1,18 @@
+services:
+  whisper-bazarr-adapter:
+    build:
+      context: .
+      platforms:
+        - linux/arm64
+    image: whisper-bazarr-adapter:arm64
+    container_name: whisper-bazarr-adapter
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      API_BASE_URL: ${API_BASE_URL:-http://192.168.4.111:8002/v1}
+      API_KEY: ${API_KEY:-}
+      MODEL: ${MODEL:-whisper-1}
+      TIMEOUT: ${TIMEOUT:-300}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}

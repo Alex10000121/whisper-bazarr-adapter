@@ -198,20 +198,30 @@ async def _run_asr(audio: tuple, task: str, language: str | None, output: str) -
     if language:
         fields["language"] = language
 
-    if task == "translate":
-        r = await _upstream("translations", audio, fields)
-        if r.status_code in (404, 405):  # Server ohne /translations -> Übersetzung per Flag versuchen
-            r = await _upstream("transcriptions", audio, {**fields, "translate": "true"})
-    else:
-        r = await _upstream("transcriptions", audio, fields)
+    endpoint = "translations" if task == "translate" else "transcriptions"
+    marker = "[ÜBERSETZUNG]" if task == "translate" else "[TRANSKRIPTION]"
+    r = await _upstream(endpoint, audio, fields)
 
-    # Server kennt srt/vtt nicht -> aus verbose_json selbst bauen
+    # Niemals eine normale Transkription als Übersetzung ausgeben.
+    if task == "translate" and r.status_code in (404, 405):
+        log.error("%s Vom Backend nicht unterstützt | endpoint=/audio/translations | http=%s",
+                  marker, r.status_code)
+        raise HTTPException(
+            501,
+            "Übersetzung wird vom konfigurierten Whisper-Backend nicht unterstützt. "
+            "Der Endpunkt /audio/translations ist nicht verfügbar. "
+            "Es wurde bewusst keine normale Transkription als Übersetzung zurückgegeben."
+        )
+
+    # Server kennt srt/vtt nicht -> aus verbose_json desselben Endpunkts selbst bauen.
     if r.status_code in (400, 415, 422) and fmt in ("srt", "vtt"):
-        log.warning("Upstream lehnt %s ab, baue es aus verbose_json", fmt)
-        r2 = await _upstream("translations" if task == "translate" else "transcriptions",
-                             audio, {**fields, "response_format": "verbose_json"})
+        log.warning("%s Upstream lehnt %s ab, versuche verbose_json", marker, fmt)
+        r2 = await _upstream(endpoint, audio, {**fields, "response_format": "verbose_json"})
         if r2.status_code == 200:
             return Response(_render_segments(r2.json(), fmt).encode("utf-8"), media_type=MEDIA[fmt])
+        if task == "translate" and r2.status_code in (404, 405):
+            log.error("%s Übersetzung vom Backend nicht unterstützt | http=%s", marker, r2.status_code)
+            raise HTTPException(501, "Übersetzung wird vom konfigurierten Whisper-Backend nicht unterstützt.")
         _fail(r2)
 
     if r.status_code != 200:
@@ -280,13 +290,16 @@ async def asr(
     data = await _read_upload(audio_file)
     log.info("[UPLOAD] Datei empfangen | datei=%s | groesse=%.2f MB", filename, len(data) / (1024 * 1024))
     audio = _prepare(data, audio_file.filename, audio_file.content_type, encode)
-    log.info("[TRANSKRIPTION] Gestartet | datei=%s | modell=%s | task=%s", filename, MODEL, task)
+    marker = "[ÜBERSETZUNG]" if task == "translate" else "[TRANSKRIPTION]"
+    log.info("%s Gestartet | datei=%s | modell=%s | task=%s", marker, filename, MODEL, task)
     try:
         result = await _run_asr(audio, task, language, output)
-        log.info("[TRANSKRIPTION] Abgeschlossen | datei=%s | dauer=%.2fs | ausgabe=%d bytes", filename, time.perf_counter() - started, len(result.body))
+        log.info("%s Abgeschlossen | datei=%s | dauer=%.2fs | ausgabe=%d bytes",
+                 marker, filename, time.perf_counter() - started, len(result.body))
         return result
     except Exception as exc:
-        log.exception("[TRANSKRIPTION] Fehlgeschlagen | datei=%s | dauer=%.2fs | fehler=%s", filename, time.perf_counter() - started, exc)
+        log.exception("%s Fehlgeschlagen | datei=%s | dauer=%.2fs | fehler=%s",
+                      marker, filename, time.perf_counter() - started, exc)
         raise
 
 

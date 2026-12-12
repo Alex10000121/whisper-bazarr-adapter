@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import wave
 
 import httpx
@@ -32,19 +33,20 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 PCM_RATE = int(os.getenv("PCM_SAMPLE_RATE", "16000"))
 PCM_CHANNELS = int(os.getenv("PCM_CHANNELS", "1"))
 PCM_WIDTH = int(os.getenv("PCM_BITS_PER_SAMPLE", "16")) // 8
+VERSION = os.getenv("ADAPTER_VERSION", "2.1.0")
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s | %(levelname)-7s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 log = logging.getLogger("bazarr-adapter")
 
 
 class _NoStatusLog(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return "/status" not in record.getMessage()
+        return not any(path in record.getMessage() for path in ("/status", "/health"))
 
 
 logging.getLogger("uvicorn.access").addFilter(_NoStatusLog())
 
-app = FastAPI(title="Whisper API to Bazarr Adapter", version="2.0.0")
+app = FastAPI(title="Whisper API to Bazarr Adapter", version=VERSION)
 _sem = asyncio.Semaphore(MAX_CONCURRENCY)  # whisper.cpp arbeitet seriell -> hier anstehen, nicht im Timeout
 
 OUTPUT_FORMATS = {"srt", "vtt", "txt", "text", "json"}
@@ -220,7 +222,29 @@ async def _run_asr(audio: tuple, task: str, language: str | None, output: str) -
 
 @app.get("/status")
 async def status():
-    return {"status": "ok", "adapter": "whisper-bazarr", "model": MODEL, "upstream": BASE_URL}
+    # Bazarr reads the version field from this endpoint during its provider test.
+    return {"version": VERSION, "status": "ok"}
+
+
+@app.get("/health")
+async def health():
+    """Deep health check: verify upstream connectivity and configured model availability."""
+    started = time.perf_counter()
+    try:
+        timeout = httpx.Timeout(8.0, connect=3.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(f"{BASE_URL}/models", headers=_headers())
+        response.raise_for_status()
+        payload = response.json()
+        models = [str(item.get("id", "")) for item in payload.get("data", []) if isinstance(item, dict)]
+        model_available = MODEL in models if models else None
+        elapsed = time.perf_counter() - started
+        log.info("[HEALTH] Backend erreichbar | model=%s | model_available=%s | dauer=%.2fs", MODEL, model_available, elapsed)
+        return {"status": "ok", "adapter_version": VERSION, "upstream": "reachable", "configured_model": MODEL, "model_available": model_available, "available_models": models, "duration_seconds": round(elapsed, 3)}
+    except (httpx.HTTPError, ValueError) as exc:
+        elapsed = time.perf_counter() - started
+        log.error("[HEALTH] Backend nicht erreichbar | url=%s/models | dauer=%.2fs | fehler=%s", BASE_URL, elapsed, exc)
+        raise HTTPException(503, f"Whisper backend unavailable: {exc}")
 
 
 @app.post("/asr")
@@ -245,10 +269,20 @@ async def asr(
     if output not in OUTPUT_FORMATS:
         raise HTTPException(400, f"Unsupported output '{output}'")
 
-    log.info("ASR %s task=%s lang=%s output=%s encode=%s", audio_file.filename, task, language, output, encode)
+    started = time.perf_counter()
+    filename = audio_file.filename or "unbekannt"
+    log.info("[BAZARR] Anfrage empfangen | route=/asr | datei=%s | task=%s | sprache=%s | format=%s", filename, task, language or "auto", output)
     data = await _read_upload(audio_file)
+    log.info("[UPLOAD] Datei empfangen | datei=%s | groesse=%.2f MB", filename, len(data) / (1024 * 1024))
     audio = _prepare(data, audio_file.filename, audio_file.content_type, encode)
-    return await _run_asr(audio, task, language, output)
+    log.info("[TRANSKRIPTION] Gestartet | datei=%s | modell=%s | task=%s", filename, MODEL, task)
+    try:
+        result = await _run_asr(audio, task, language, output)
+        log.info("[TRANSKRIPTION] Abgeschlossen | datei=%s | dauer=%.2fs | ausgabe=%d bytes", filename, time.perf_counter() - started, len(result.body))
+        return result
+    except Exception as exc:
+        log.exception("[TRANSKRIPTION] Fehlgeschlagen | datei=%s | dauer=%.2fs | fehler=%s", filename, time.perf_counter() - started, exc)
+        raise
 
 
 @app.post("/detect-language")
@@ -264,9 +298,12 @@ async def detect_language(
     encode = _to_bool(_pick(encode_q, encode_f), True)
     length = int(_pick(length_q, length_f, default=DETECT_SECONDS))
     offset = int(_pick(offset_q, offset_f, default=0))
-    log.info("Detect language %s (offset=%ss, length=%ss, encode=%s)", audio_file.filename, offset, length, encode)
-
+    started = time.perf_counter()
+    filename = audio_file.filename or "unbekannt"
+    log.info("[BAZARR] Anfrage empfangen | route=/detect-language | datei=%s", filename)
     data = await _read_upload(audio_file)
+    log.info("[UPLOAD] Datei empfangen | datei=%s | groesse=%.2f MB", filename, len(data) / (1024 * 1024))
+    log.info("[SPRACHERKENNUNG] Gestartet | datei=%s | ausschnitt=%ss ab %ss", filename, length, offset)
     if not encode:
         bps = PCM_RATE * PCM_CHANNELS * PCM_WIDTH
         frame = PCM_CHANNELS * PCM_WIDTH
@@ -288,6 +325,7 @@ async def detect_language(
     if not raw_lang:
         raise HTTPException(502, "Upstream returned no language (verbose_json unsupported?)")
     code = LANG_NAME_TO_CODE.get(raw_lang, raw_lang)
+    log.info("[SPRACHERKENNUNG] Abgeschlossen | datei=%s | sprache=%s | dauer=%.2fs", filename, code, time.perf_counter() - started)
     return {
         "detected_language": LANG_CODE_TO_NAME.get(code, raw_lang),
         "language_code": code,

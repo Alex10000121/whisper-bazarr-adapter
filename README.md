@@ -18,6 +18,9 @@ Copy `.env.example` to `.env` and adjust values. The container listens on port 8
 
 ## Endpoints
 
+- `GET /status` returns the version and status fields expected by Bazarr's provider connection test.
+- `GET /health` checks whether the upstream OpenAI-compatible API is reachable and reports model availability.
+- Logs use clear lifecycle markers: `[BAZARR]`, `[UPLOAD]`, `[SPRACHERKENNUNG]`, `[TRANSKRIPTION]`, and `[UPSTREAM]`, including filename, upload size, HTTP status, and elapsed time.
 - `GET /status`
 - `POST /asr` multipart: `audio_file`, optional `task` (transcribe/translate), `language`, `output` (srt/vtt/txt/text)
 - `POST /transcribe` multipart: `audio_file`, optional `language`

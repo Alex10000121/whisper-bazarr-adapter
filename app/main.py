@@ -151,10 +151,14 @@ async def _upstream(endpoint: str, audio: tuple, fields: dict) -> httpx.Response
     files = {"file": (name, io.BytesIO(content), ctype)}
     form = {"model": MODEL, **fields}
     timeout = httpx.Timeout(TIMEOUT, connect=10.0)
+    started = time.perf_counter()
+    log.info("[UPSTREAM] Anfrage gesendet | endpoint=/audio/%s | modell=%s | datei=%s", endpoint, MODEL, name)
     try:
         async with _sem:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                return await client.post(f"{BASE_URL}/audio/{endpoint}", headers=_headers(), data=form, files=files)
+                response = await client.post(f"{BASE_URL}/audio/{endpoint}", headers=_headers(), data=form, files=files)
+        log.info("[UPSTREAM] Antwort erhalten | endpoint=/audio/%s | http=%s | dauer=%.2fs", endpoint, response.status_code, time.perf_counter() - started)
+        return response
     except httpx.HTTPError as exc:
         log.error("Whisper API connection failed: %r", exc)
         raise HTTPException(502, f"Whisper API connection failed: {exc!r}")

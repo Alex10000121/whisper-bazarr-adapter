@@ -244,7 +244,8 @@ async def health():
         model_available = MODEL in models if models else None
         elapsed = time.perf_counter() - started
         log.info("[HEALTH] Backend erreichbar | model=%s | model_available=%s | dauer=%.2fs", MODEL, model_available, elapsed)
-        return {"status": "ok", "adapter_version": VERSION, "upstream": "reachable", "configured_model": MODEL, "model_available": model_available, "available_models": models, "duration_seconds": round(elapsed, 3)}
+        result = {"status": "ok" if model_available is not False else "degraded", "adapter_version": VERSION, "upstream": "reachable", "configured_model": MODEL, "model_available": model_available, "available_models": models, "duration_seconds": round(elapsed, 3)}
+        return JSONResponse(status_code=200 if model_available is not False else 503, content=result)
     except (httpx.HTTPError, ValueError) as exc:
         elapsed = time.perf_counter() - started
         log.error("[HEALTH] Backend nicht erreichbar | url=%s/models | dauer=%.2fs | fehler=%s", BASE_URL, elapsed, exc)

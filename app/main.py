@@ -204,8 +204,8 @@ async def _run_asr(audio: tuple, task: str, language: str | None, output: str) -
 
     # Niemals eine normale Transkription als Übersetzung ausgeben.
     if task == "translate" and r.status_code in (404, 405):
-        log.error("%s Vom Backend nicht unterstützt | endpoint=/audio/translations | http=%s",
-                  marker, r.status_code)
+        log.info("%s Vom Backend nicht unterstützt | endpoint=/audio/translations | http=%s",
+                 marker, r.status_code)
         raise HTTPException(
             501,
             "Übersetzung wird vom konfigurierten Whisper-Backend nicht unterstützt. "
@@ -220,7 +220,8 @@ async def _run_asr(audio: tuple, task: str, language: str | None, output: str) -
         if r2.status_code == 200:
             return Response(_render_segments(r2.json(), fmt).encode("utf-8"), media_type=MEDIA[fmt])
         if task == "translate" and r2.status_code in (404, 405):
-            log.error("%s Übersetzung vom Backend nicht unterstützt | http=%s", marker, r2.status_code)
+            log.info("%s Übersetzung vom Backend nicht unterstützt | endpoint=/audio/translations | http=%s",
+                     marker, r2.status_code)
             raise HTTPException(501, "Übersetzung wird vom konfigurierten Whisper-Backend nicht unterstützt.")
         _fail(r2)
 
@@ -297,6 +298,14 @@ async def asr(
         log.info("%s Abgeschlossen | datei=%s | dauer=%.2fs | ausgabe=%d bytes",
                  marker, filename, time.perf_counter() - started, len(result.body))
         return result
+    except HTTPException as exc:
+        if exc.status_code == 501:
+            log.info("%s Fehlgeschlagen | datei=%s | dauer=%.2fs | http=501 | fehler=%s",
+                     marker, filename, time.perf_counter() - started, exc.detail)
+        else:
+            log.exception("%s Fehlgeschlagen | datei=%s | dauer=%.2fs | fehler=%s",
+                          marker, filename, time.perf_counter() - started, exc)
+        raise
     except Exception as exc:
         log.exception("%s Fehlgeschlagen | datei=%s | dauer=%.2fs | fehler=%s",
                       marker, filename, time.perf_counter() - started, exc)

@@ -1,0 +1,36 @@
+# Agent-Artefakte und lokale Arbeitsdateien
+.agents_tmp/
+.agents/
+.openhands/
+
+# Lokale Konfiguration und Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Logs und temporäre Dateien
+*.log
+logs/
+tmp/
+target/
+
+# IDE und Betriebssystem
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Docker- und Build-Artefakte
+dist/
+build/
+*.egg-info/
+
+# Container-Artefakte
+*.tar
